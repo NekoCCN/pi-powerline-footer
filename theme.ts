@@ -11,7 +11,7 @@ import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAgentPath } from "./paths.ts";
+import { getAgentPath, normalizeAgentDirPath } from "./paths.ts";
 import type { ColorScheme, ColorValue, SemanticColor, ThemeLike } from "./types.ts";
 
 export interface PowerlineThemeConfig {
@@ -96,7 +96,9 @@ function sanitizeUserThemeOverrides(value: unknown): ColorScheme {
  */
 function getThemePaths(): string[] {
   const extDir = dirname(fileURLToPath(import.meta.url));
+  const omoAgentDir = process.env.OMO_CODING_AGENT_DIR?.trim();
   return Array.from(new Set([
+    ...(omoAgentDir ? [join(normalizeAgentDirPath(omoAgentDir), "extensions", "powerline-footer", "theme.json")] : []),
     getAgentPath("extensions", "powerline-footer", "theme.json"),
     join(extDir, "theme.json"),
   ]));

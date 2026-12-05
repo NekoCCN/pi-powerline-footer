@@ -245,7 +245,7 @@ test("reset forces recomputation", () => {
 test("index.ts wires the token stats cache into buildSegmentContext", () => {
   const source = readFileSync(new URL("../index.ts", import.meta.url), "utf-8");
   assert.match(source, /import \{ SessionUsageCache \} from "\.\/token-stats\.ts";/);
-  assert.match(source, /tokenStatsCache\.get\(ctx\.sessionManager\)/);
+  assert.match(source, /tokenStatsCache\.get\(ctx\.sessionManager, \(\) => tuiRef\?\.requestRender\(\)\)/);
   assert.match(source, /tokenStatsCache\.reset\(\)/);
 });
 

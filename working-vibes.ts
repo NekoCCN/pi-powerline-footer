@@ -615,18 +615,22 @@ export function onVibeAgentStart(): void {
   isStreaming = true;
 }
 
-export function onVibeToolCall(
+export async function onVibeToolCall(
   toolName: string,
   toolInput: Record<string, unknown>,
   setWorkingMessage: (msg?: string) => void,
-  agentContext?: string,  // Optional: recent agent response text for richer context
-): void {
+  readAgentContext?: () => Promise<string | undefined>,
+): Promise<void> {
   // Skip if no theme, not streaming, or no extensionCtx
   if (!config.theme || !extensionCtx || !isStreaming) return;
   
   // Rate limit: skip if not enough time has passed
   const now = Date.now();
   if (now - lastVibeTime < config.refreshInterval) return;
+  lastVibeTime = now;
+  const session = extensionCtx;
+  const agentContext = await readAgentContext?.();
+  if (!isStreaming || extensionCtx !== session || lastVibeTime !== now) return;
   
   // Prefer agent context if provided (richer, more contextual)
   // Fall back to tool-based hint
@@ -649,8 +653,6 @@ export function onVibeToolCall(
     }
   }
   
-  // Update time and generate new vibe
-  lastVibeTime = now;
   generateAndUpdate(hint, setWorkingMessage);
 }
 

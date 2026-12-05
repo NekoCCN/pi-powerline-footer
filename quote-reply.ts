@@ -64,9 +64,9 @@ function buildCandidate(entry: SessionEntry): QuoteCandidate | undefined {
   };
 }
 
-function collectCandidates(ctx: QuoteReplyContext): QuoteCandidate[] {
+async function collectCandidates(ctx: QuoteReplyContext): Promise<QuoteCandidate[]> {
   const candidates: QuoteCandidate[] = [];
-  const branch = ctx.sessionManager.getBranch();
+  const branch = await ctx.sessionManager.getBranch();
   for (let index = branch.length - 1; index >= 0 && candidates.length < MAX_CANDIDATES; index--) {
     const candidate = buildCandidate(branch[index]);
     if (candidate) candidates.push(candidate);
@@ -266,7 +266,7 @@ async function pickCandidate(ctx: QuoteReplyContext, candidates: QuoteCandidate[
 }
 
 export async function reply(args: string, ctx: QuoteReplyContext): Promise<void> {
-  const candidates = collectCandidates(ctx);
+  const candidates = await collectCandidates(ctx);
   if (candidates.length === 0) {
     ctx.ui.notify("No user or assistant messages are available to quote.", "warning");
     return;

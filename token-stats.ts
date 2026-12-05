@@ -311,8 +311,32 @@ export class SessionUsageCache {
   private leafId: string | null = null;
   private entries: readonly unknown[] = [];
   private entryCount: number | undefined;
+  private asyncSnapshot: { source: object; leaf: string | null; count: number | undefined; stats: SessionTokenStats } | undefined;
 
-  get(source: unknown): SessionTokenStats {
+  get(source: unknown, onChange?: () => void): SessionTokenStats {
+    // OmO provides synchronous rollup metadata but reads transcript bodies from disk.
+    if (isSessionBranchProvider(source) && isRecord(source) && typeof source.getUsageTotals === "function" && typeof source.getEntries === "function") {
+      const leaf = source.getLeafId();
+      const readCount = () => typeof source.getEntryCount === "function" ? source.getEntryCount() : undefined;
+      const count = readCount();
+      const current = this.asyncSnapshot;
+      if (current?.source === source && current.leaf === leaf && current.count === count) return current.stats;
+      const snapshot = { source, leaf, count, stats: emptySessionTokenStats() };
+      this.asyncSnapshot = snapshot;
+      void Promise.all([source.getBranch(), source.getEntries()]).then(([branch, entries]) => {
+        if (this.asyncSnapshot !== snapshot || source.getLeafId() !== leaf || readCount() !== count) return;
+        const active = computeSessionTokenStats(branch);
+        snapshot.stats = {
+          ...computeSessionTokenStats(entries),
+          lastAssistant: active.lastAssistant,
+          lastRequestCache: active.lastRequestCache,
+          thinkingLevelFromSession: active.thinkingLevelFromSession,
+        };
+        onChange?.();
+      }).catch(() => { /* A closed or unreadable session cannot supply footer stats. */ });
+      return snapshot.stats;
+    }
+    this.asyncSnapshot = undefined;
     const branch = this.branch.get(source);
     const active = this.branchStats.get(branch);
     if (!isSessionBranchProvider(source) || !isRecord(source) || typeof source.getEntries !== "function") return active;
@@ -338,6 +362,7 @@ export class SessionUsageCache {
   }
 
   reset(): void {
+    this.asyncSnapshot = undefined;
     this.branch.reset();
     this.branchStats.reset();
     this.ledgerStats.reset();

@@ -111,12 +111,12 @@ test("working-vibe color styles semantic, hex, and rainbow messages", () => {
 });
 
 test("file vibes accept ellipsis suffixes, reject malformed entries, and use script-appropriate ellipses", () => {
-  const home = mkdtempSync(join(tmpdir(), "powerline-vibes-home-"));
-  const previousHome = process.env.HOME;
-  process.env.HOME = home;
+  const agentDir = mkdtempSync(join(tmpdir(), "powerline-vibes-agent-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
 
   try {
-    const vibesDir = join(home, ".pi", "agent", "vibes");
+    const vibesDir = join(agentDir, "vibes");
     mkdirSync(vibesDir, { recursive: true });
     writeFileSync(join(vibesDir, "scripts.txt"), [
       "Still working...",
@@ -152,9 +152,9 @@ test("file vibes accept ellipsis suffixes, reject malformed entries, and use scr
     ]));
   } finally {
     onVibeAgentEnd(() => {});
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    rmSync(home, { recursive: true, force: true });
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    rmSync(agentDir, { recursive: true, force: true });
   }
 });
 

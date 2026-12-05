@@ -24,7 +24,7 @@ import { ManagedShellSession } from "./bash-mode/shell-session.ts";
 import { matchHistoryEntries, readGlobalShellHistory, readProjectHistory, appendProjectHistory } from "./bash-mode/history.ts";
 import type { BashModeSettings } from "./bash-mode/types.ts";
 import { getPreset, PRESETS } from "./presets.ts";
-import { getAgentPath } from "./paths.ts";
+import { getAgentPath, normalizeAgentDirPath } from "./paths.ts";
 import { collectHiddenExtensionStatusKeys, getNotificationExtensionStatuses, mergeSegmentOptions, mergeSegmentsWithCustomItems, nextPowerlineSettingWithOptions, nextPowerlineSettingWithPreset, parsePowerlineConfig } from "./powerline-config.ts";
 import { getSeparator } from "./separators.ts";
 import { renderSegment } from "./segments.ts";
@@ -327,7 +327,10 @@ function trackPromptHistory(editor: PromptHistoryEditor | null | undefined): voi
 }
 
 function getSettingsPath(): string {
-  return getAgentPath("settings.json");
+  const omoAgentDir = process.env.OMO_CODING_AGENT_DIR?.trim();
+  return omoAgentDir
+    ? join(normalizeAgentDirPath(omoAgentDir), "settings.json")
+    : getAgentPath("settings.json");
 }
 
 function getProjectSettingsPath(cwd: string): string {
@@ -2061,7 +2064,7 @@ export default function powerlineFooter(pi: ExtensionAPI) {
       return;
     }
 
-    const state = { currentTask: lastUserPrompt, agentLatestText: getRecentAgentContext(ctx) ?? "", newMessage: event.text };
+    const currentTask = lastUserPrompt;
     const generation = sessionGeneration;
     // Only the run this message was typed into counts: the agent can also go idle by finishing normally, and that must still send.
     const runSignal: AbortSignal | undefined = ctx.hasUI ? ctx.signal : undefined;
@@ -2073,7 +2076,11 @@ export default function powerlineFooter(pi: ExtensionAPI) {
       routingInputs.push(routing);
       routing.signal.addEventListener("abort", onAbort, { once: true });
     }
-    const decision = autoFollowUpChain.then(() => canWaitAsFollowUp(state, apiKey));
+    const decision = autoFollowUpChain.then(async () => {
+      const agentLatestText = (await getRecentAgentContext(ctx).catch(() => undefined)) ?? "";
+      if (generation !== sessionGeneration || runSignal?.aborted) return false;
+      return canWaitAsFollowUp({ currentTask, agentLatestText, newMessage: event.text }, apiKey);
+    });
     autoFollowUpChain = decision.catch(() => {});
     let followUp = false;
     let failure: string | undefined;
@@ -2187,18 +2194,18 @@ export default function powerlineFooter(pi: ExtensionAPI) {
   });
 
   // Also dismiss on tool calls (agent is working) + refresh vibe if rate limit allows
-  pi.on("tool_call", async (event, ctx) => {
+  pi.on("tool_call", (event, ctx) => {
     dismissWelcome(ctx);
     if (ctx.hasUI) {
-      // Extract recent agent context from session for richer vibe generation
-      const agentContext = getRecentAgentContext(ctx);
-      onVibeToolCall(event.toolName, event.input, ctx.ui.setWorkingMessage, agentContext);
+      // Optional styling must not delay or block the actual tool call.
+      void onVibeToolCall(event.toolName, event.input, ctx.ui.setWorkingMessage, () => getRecentAgentContext(ctx))
+        .catch(() => { /* The session may have closed before the status was updated. */ });
     }
   });
 
   // Helper to extract recent agent response text (skipping thinking blocks)
-  function getRecentAgentContext(ctx: any): string | undefined {
-    const sessionEvents = ctx.sessionManager?.getBranch?.() ?? [];
+  async function getRecentAgentContext(ctx: any): Promise<string | undefined> {
+    const sessionEvents = (await ctx.sessionManager?.getBranch?.()) ?? [];
 
     // Find the most recent assistant message
     for (let i = sessionEvents.length - 1; i >= 0; i--) {
@@ -2912,7 +2919,7 @@ export default function powerlineFooter(pi: ExtensionAPI) {
     const colors: ColorScheme = presetDef.colors ?? getDefaultColors();
 
     // Bill the full ledger while keeping context and thinking on the active branch.
-    const tokenStats = tokenStatsCache.get(ctx.sessionManager);
+    const tokenStats = tokenStatsCache.get(ctx.sessionManager, () => tuiRef?.requestRender());
     const { input, output, cacheRead, cacheWrite, cost, subagentCost } = tokenStats;
     const lastAssistant = tokenStats.lastAssistant;
     const lastRequestCache = tokenStats.lastRequestCache;
@@ -3598,12 +3605,15 @@ export default function powerlineFooter(pi: ExtensionAPI) {
     return welcomeRequest;
   }
 
-  function canShowWelcome(ctx: any, request: AbortController, generation: number): boolean {
-    if (request !== welcomeRequest || request.signal.aborted || generation !== sessionGeneration
-      || !enabled || !config.welcome || !ctx.hasUI || isStreaming
-      || ctx.ui.getEditorText()) return false;
-    const sessionEvents = ctx.sessionManager?.getBranch?.() ?? [];
-    return !sessionEvents.some((entry: unknown) => {
+  function isCurrentWelcome(ctx: any, request: AbortController, generation: number): boolean {
+    return request === welcomeRequest && !request.signal.aborted && generation === sessionGeneration
+      && enabled && Boolean(config.welcome) && ctx.hasUI && !isStreaming && !ctx.ui.getEditorText();
+  }
+
+  async function canShowWelcome(ctx: any, request: AbortController, generation: number): Promise<boolean> {
+    if (!isCurrentWelcome(ctx, request, generation)) return false;
+    const sessionEvents = (await ctx.sessionManager?.getBranch?.(undefined, { signal: request.signal })) ?? [];
+    return isCurrentWelcome(ctx, request, generation) && !sessionEvents.some((entry: unknown) => {
       if (!isRecord(entry)) return false;
       if (entry.type === "tool_call" || entry.type === "tool_result") return true;
       return entry.type === "message" && isRecord(entry.message) && entry.message.role === "assistant";
@@ -3617,9 +3627,9 @@ export default function powerlineFooter(pi: ExtensionAPI) {
     welcomeTimer = setTimeout(async () => {
       welcomeTimer = null;
       try {
-        if (!canShowWelcome(ctx, request, generation)) return;
+        if (!(await canShowWelcome(ctx, request, generation))) return;
         const recentSessions = await getRecentSessions(3, request.signal);
-        if (!canShowWelcome(ctx, request, generation)) return;
+        if (!(await canShowWelcome(ctx, request, generation))) return;
         const modelName = ctx.model?.name || ctx.model?.id || "No model";
         const providerName = ctx.model?.provider || "Unknown";
         const loadedCounts = discoverLoadedCounts(pi.getCommands());
@@ -3647,15 +3657,15 @@ export default function powerlineFooter(pi: ExtensionAPI) {
     welcomeTimer = setTimeout(async () => {
       welcomeTimer = null;
       try {
-        if (!canShowWelcome(ctx, request, overlaySessionGeneration)) return;
+        if (!(await canShowWelcome(ctx, request, overlaySessionGeneration))) return;
         const recentSessions = await getRecentSessions(3, request.signal);
-        if (!canShowWelcome(ctx, request, overlaySessionGeneration)) return;
+        if (!(await canShowWelcome(ctx, request, overlaySessionGeneration))) return;
         const loadedCounts = discoverLoadedCounts(pi.getCommands());
         const initialContextTokens = estimateInitialContextTokens(ctx);
 
         void ctx.ui.custom(
           (tui: any, _theme: any, _keybindings: any, done: (result: void) => void) => {
-            if (!canShowWelcome(ctx, request, overlaySessionGeneration)) {
+            if (!isCurrentWelcome(ctx, request, overlaySessionGeneration)) {
               done();
               return { render: () => [], invalidate() {} };
             }
